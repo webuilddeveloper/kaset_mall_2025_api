@@ -163,11 +163,9 @@ namespace cms_api.Controllers
                 baseUrl = DefaultBaseUrl;
             }
 
-            if (string.IsNullOrWhiteSpace(tenantId))
-            {
-                tenantId = GetSetting("HRAG_TENANT_ID", "HRag:TenantId");
-            }
-
+            // Always the configured knowledge base. The query's tenantId is ignored: the API key may be able to
+            // read other knowledge bases, and this endpoint must not let callers reach them.
+            tenantId = GetSetting("HRAG_TENANT_ID", "HRag:TenantId");
             if (string.IsNullOrWhiteSpace(tenantId))
             {
                 tenantId = DefaultTenantId;
@@ -181,7 +179,8 @@ namespace cms_api.Controllers
                 url,
                 filePath,
                 apiKey,
-                cancellationToken
+                cancellationToken,
+                requireDocumentPath: true
             );
             if (string.IsNullOrWhiteSpace(endpoint))
             {
@@ -318,9 +317,14 @@ namespace cms_api.Controllers
             string url,
             string filePath,
             string apiKey,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            bool requireDocumentPath = false)
         {
             var normalizedBaseUrl = baseUrl.TrimEnd('/');
+            // A url from the caller is sent with our API key, so it may only point at this tenant's documents
+            // or at a signed download link (/blobs/...) that H-RAG put in the chat answer's sources.
+            var documentPath = $"/tenants/{tenantId}/documents/";
+            const string signedBlobPath = "/blobs/";
 
             if (!string.IsNullOrWhiteSpace(url))
             {
@@ -349,12 +353,26 @@ namespace cms_api.Controllers
                         StringComparison.OrdinalIgnoreCase
                     );
 
-                    return isSecureHttp && (isConfiguredHost || isHRagHost)
+                    var isDocumentPath = !requireDocumentPath ||
+                        absoluteUri.AbsolutePath.StartsWith(documentPath, StringComparison.OrdinalIgnoreCase) ||
+                        absoluteUri.AbsolutePath.StartsWith(signedBlobPath, StringComparison.OrdinalIgnoreCase);
+
+                    return isSecureHttp && (isConfiguredHost || isHRagHost) && isDocumentPath && !absoluteUri.AbsolutePath.Contains("..")
                         ? absoluteUri.ToString()
                         : null;
                 }
 
-                return $"{normalizedBaseUrl}/{trimmedUrl.TrimStart('/')}";
+                var relativePath = "/" + trimmedUrl.TrimStart('/');
+                if (relativePath.Contains("..") ||
+                    relativePath.IndexOf("%2e", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    (requireDocumentPath &&
+                     !relativePath.StartsWith(documentPath, StringComparison.OrdinalIgnoreCase) &&
+                     !relativePath.StartsWith(signedBlobPath, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return null;
+                }
+
+                return $"{normalizedBaseUrl}{relativePath}";
             }
 
             var id = !string.IsNullOrWhiteSpace(docId) ? docId.Trim() : referenceId?.Trim();
@@ -369,12 +387,12 @@ namespace cms_api.Controllers
                 );
             }
 
-            if (string.IsNullOrWhiteSpace(id))
+            if (string.IsNullOrWhiteSpace(id) || id.Any(c => !(char.IsLetterOrDigit(c) || c == '-' || c == '_' || c == '.')) || id.Contains(".."))
             {
                 return null;
             }
 
-            return $"{normalizedBaseUrl}/tenants/{tenantId}/documents/{id}/download";
+            return $"{normalizedBaseUrl}/tenants/{tenantId}/documents/{Uri.EscapeDataString(id)}/download";
         }
 
         private async Task<string> FindDocumentIdByFilePath(

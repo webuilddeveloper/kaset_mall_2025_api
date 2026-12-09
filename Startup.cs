@@ -46,6 +46,9 @@ namespace cms_api
 
             services.AddControllers();
 
+            // AiWebChatController needs IHttpClientFactory to call H-RAG
+            services.AddHttpClient();
+
             //Swagger
             services.AddSwaggerGen(c =>
             {
